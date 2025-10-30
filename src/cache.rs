@@ -1,14 +1,11 @@
-use napi::bindgen_prelude::{Object, ObjectRef};
 use napi_derive::napi;
-use std::collections::HashMap;
-use std::ops::Deref;
 use std::time::Duration;
 use ttl_cache::TtlCache;
 
 pub trait Storage {
   fn get(&self, key: String) -> Option<&String>;
 
-  fn set(&mut self, key: String, value: String, ttl: u64) -> bool;
+  fn set(&mut self, key: String, value: String, ttl: usize) -> bool;
 }
 
 // TODO implement ttl
@@ -19,9 +16,9 @@ pub struct InMemoryCache {
 }
 
 impl InMemoryCache {
-  pub fn new(capacity:Option<usize>) -> Self {
+  pub fn new(capacity: Option<usize>) -> Self {
     InMemoryCache {
-      cache: TtlCache::new(capacity.unwrap_or(512))
+      cache: TtlCache::new(capacity.unwrap_or(512)),
     }
   }
 }
@@ -29,12 +26,14 @@ impl InMemoryCache {
 impl Storage for InMemoryCache {
   fn get(&self, key: String) -> Option<&String> {
     self.cache.get(&key)
-
   }
 
   // #[napi]
-  fn set(&mut self, key: String, value: String, ttl: u64) -> bool {
-    match self.cache.insert(key, value, Duration::from_millis(ttl)) {
+  fn set(&mut self, key: String, value: String, ttl: usize) -> bool {
+    match self
+      .cache
+      .insert(key, value, Duration::from_millis(ttl as u64))
+    {
       None => false,
       Some(_) => true,
     }
@@ -45,7 +44,6 @@ enum StorageType {
   InMemory(InMemoryCache),
 }
 
-
 // TODO pop method
 #[napi]
 pub struct Cache {
@@ -55,10 +53,16 @@ pub struct Cache {
 #[napi]
 impl Cache {
   #[napi(factory)]
-  pub fn with_in_memory_cache() -> Self {
-    Self {
-      store: StorageType::InMemory(InMemoryCache::new()),
+  pub fn with_in_memory_cache(capacity: i64) -> napi::Result<Self> {
+    if capacity <= 0 {
+      return napi::Result::Err(napi::Error::from_reason(format!(
+        "Wrong capacity specified. Value should be > 0. Passed: {}",
+        capacity
+      )));
     }
+    napi::Result::Ok(Self {
+      store: StorageType::InMemory(InMemoryCache::new(Option::Some(capacity as usize))),
+    })
   }
 
   #[napi]
@@ -69,11 +73,18 @@ impl Cache {
   }
 
   #[napi]
-  pub fn set(&mut self, key: String, value: String, ttl: Option<i64>) -> bool {
-    // let obj_ref = value.create_ref().unwrap();
-
-    match &mut self.store {
-      StorageType::InMemory(ref mut s) => s.set(key, value, ttl),
+  pub fn set(&mut self, key: String, value: String, ttl: i64) -> napi::Result<bool> {
+    if ttl <= 0 {
+      return napi::Result::Err(napi::Error::from_reason(format!(
+        "Wrong ttl specified. Value should be > 0. Passed: {}",
+        ttl
+      )));
     }
+
+    let result = match &mut self.store {
+      StorageType::InMemory(ref mut s) => s.set(key, value, ttl as usize),
+    };
+
+    napi::Result::Ok(result)
   }
 }
