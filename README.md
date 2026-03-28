@@ -1,127 +1,56 @@
-# pm2 ipc cache
+# pm2-cache (Rust + N-API) — archived experiment
 
-Fast cache to multi worker environments of pm2.
+**Status:** main features are implemented and **frozen**. This repo is **unmaintained** and kept only as a public experiment.
 
-This projects was inspired by [pm2-cluster-cache](https://github.com/pavlikm/pm2-cluster-memory-cache). It allows to
-have consisted cache between multiple workers in pm2 environment. But the main problem of this project - bad performance
-in cluster mode.
+It was an attempt to build a fast, PM2-friendly shared cache using Rust behind [N-API](https://nodejs.org/api/n-api.html), inspired by [pm2-cluster-cache](https://github.com/pavlikm/pm2-cluster-memory-cache). The idea was solid; the bottleneck turned out to be **serialization and boundary cost between Rust and Node**, not the cache logic itself.
 
-This cache uses ipc communication between multiple nodes to share cache state. This allows to have low overhead to
-communication, that gave you same speed as usual cache.
-
-**TODO:** describe more about consistent and inconsistent modes for shared cache
-
-Implementation plan:
-
-- [x] simple cache
-- [x] tests on js side
-- [x] interprocess cache
-- [ ] propper logging for interprocess mode
-- [ ] handle all except (where it can really raise errors)
-- [ ] consistent mode (instead if directly sending set/pop message, do lock for update, update, endlock, with ack for each node)
-  - [ ] message tracing (timestamps/uuid)
-  - [ ] retries on errors
-  - [ ] basic ack with pending messages
-  - [ ] retries on ack timeouts
-- [ ] long term benchmark (maybe, with emulating connections errors?)
-
-## TODO: benchmark
+**Takeaway:** for hot paths that touch values on every read/write, a native addon did not beat staying in pure JavaScript for this workload. A **TypeScript rewrite** (in-process, no Rust bridge on the hot path) is planned elsewhere.
 
 ---
 
-![https://github.com/napi-rs/package-template/actions](https://github.com/napi-rs/package-template/workflows/CI/badge.svg)
-
-> Template project for writing node packages with napi-rs.
-
-# Usage
-
-1. Click **Use this template**.
-2. **Clone** your project.
-3. Run `yarn install` to install dependencies.
-4. Run `yarn napi rename -n [@your-scope/package-name] -b [binary-name]` command under the project folder to rename your
-   package.
-
-## Install this test package
+## Quick start (if you still want to run it)
 
 ```bash
-yarn add @napi-rs/package-template
+git clone <your-fork-or-repo-url>
+cd pm2-cache
+yarn install
+yarn build
+yarn test
+yarn bench
 ```
 
-## Ability
+---
 
-### Build
+## Benchmarks (why this experiment stopped)
 
-After `yarn build/npm run build` command, you can see `package-template.[darwin|win32|linux].node` file in project root.
-This is the native addon built from [lib.rs](./src/lib.rs).
+These numbers come from the project’s benchmark suite (tinybench; mac m1 pro). They compare a **plain in-memory JS cache** (“Native cache”), this **Rust-backed cache** over N-API (“Rust cache” / “Rust shared cache”), **pm2-cluster-cache** in-memory mode, and **mixed** workloads (not only cache hits).
 
-### Test
+| Task                       | Latency avg (ns) | Latency med (ns) | Throughput avg (ops/s) | Throughput med (ops/s) | Samples    |
+| -------------------------- | ---------------- | ---------------- | ---------------------- | ---------------------- | ---------- |
+| Native cache               | 56.10 ± 6.58%    | 42.00 ± 1.00     | 21,694,113 ± 0.01%     | 23,809,524 ± 580,720   | 17,839,512 |
+| Rust cache                 | 731.25 ± 3.01%   | 542.00 ± 1.00    | 1,773,197 ± 0.02%      | 1,845,018 ± 3,410      | 1,367,524  |
+| Rust shared cache          | 666.48 ± 1.41%   | 542.00 ± 1.00    | 1,774,070 ± 0.02%      | 1,845,018 ± 3,410      | 1,500,428  |
+| pm2-cluster-cache inmemory | 343.98 ± 1.71%   | 292.00 ± 1.00    | 3,276,913 ± 0.01%      | 3,424,658 ± 11,769     | 2,907,159  |
+| Native cache mixed         | 241.67 ± 2.38%   | 167.00 ± 1.00    | 5,255,463 ± 0.02%      | 5,988,024 ± 36,073     | 4,137,792  |
+| Rust cache mixed           | 2250.2 ± 2.72%   | 1709.0 ± 83.00   | 569,651 ± 0.04%        | 585,138 ± 27,102       | 444,415    |
+| Rust shared cache mixed    | 2385.0 ± 2.66%   | 1708.0 ± 83.00   | 574,852 ± 0.04%        | 585,480 ± 29,905       | 419,289    |
 
-With [ava](https://github.com/avajs/ava), run `yarn test/npm run test` to testing native addon. You can also switch to
-another testing framework if you want.
+**Rough read:** for the simple cache path, median latency is **542 ns** (Rust) vs **42 ns** (native) — about **12×** slower per get-style op. Averages tell a similar story (**731 ns** vs **56 ns**). Mixed workloads are worse still for the Rust paths in both latency and throughput.
 
-### CI
+That overhead is consistent with **crossing the JS↔native boundary and (de)serializing** on every operation, which dominates when the “work” inside Rust is otherwise tiny.
 
-With GitHub Actions, each commit and pull request will be built and tested automatically in [`node@20`, `@node22`] x [
-`macOS`, `Linux`, `Windows`] matrix. You will never be afraid of the native addon broken in these platforms.
+---
 
-### Release
+## What’s in the box (frozen)
 
-Release native package is very difficult in old days. Native packages may ask developers who use it to install
-`build toolchain` like `gcc/llvm`, `node-gyp` or something more.
+- Simple in-process cache exposed to Node
+- Inter-process shared cache via IPC (see `Cargo.toml` / `src/`)
+- Tests on the JS side (`yarn test`)
 
-With `GitHub actions`, we can easily prebuild a `binary` for major platforms. And with `N-API`, we should never be
-afraid of **ABI Compatible**.
+No promises of fixes, releases, or security updates—treat this as a **lab note**, not a product.
 
-The other problem is how to deliver prebuild `binary` to users. Downloading it in `postinstall` script is a common way
-that most packages do it right now. The problem with this solution is it introduced many other packages to download
-binary that has not been used by `runtime codes`. The other problem is some users may not easily download the binary
-from `GitHub/CDN` if they are behind a private network (But in most cases, they have a private NPM mirror).
+---
 
-In this package, we choose a better way to solve this problem. We release different `npm packages` for different
-platforms. And add it to `optionalDependencies` before releasing the `Major` package to npm.
+## License
 
-`NPM` will choose which native package should download from `registry` automatically. You can see [npm](./npm) dir for
-details. And you can also run `yarn add @napi-rs/package-template` to see how it works.
-
-## Develop requirements
-
-- Install the latest `Rust`
-- Install `Node.js@10+` which fully supported `Node-API`
-- Install `yarn@1.x`
-
-## Test in local
-
-- yarn
-- yarn build
-- yarn test
-
-And you will see:
-
-```bash
-$ ava --verbose
-
-  ✔ sync function from native code
-  ✔ sleep function from native code (201ms)
-  ─
-
-  2 tests passed
-✨  Done in 1.12s.
-```
-
-## Release package
-
-Ensure you have set your **NPM_TOKEN** in the `GitHub` project setting.
-
-In `Settings -> Secrets`, add **NPM_TOKEN** into it.
-
-When you want to release the package:
-
-```bash
-npm version [<newversion> | major | minor | patch | premajor | preminor | prepatch | prerelease [--preid=<prerelease-id>] | from-git]
-
-git push
-```
-
-GitHub actions will do the rest job for you.
-
-> WARN: Don't run `npm publish` manually.
+MIT (see repository files). Third-party inspiration and dependencies have their own licenses.
