@@ -1,47 +1,26 @@
+use napi::bindgen_prelude::Buffer;
+use crate::implementations::in_memory::InMemoryCache;
+use crate::implementations::interprocess::InterProcessCache;
 use napi_derive::napi;
-use std::time::Duration;
-use ttl_cache::TtlCache;
+
+pub type Key = String;
+pub type Payload = String;
+
+pub type Ttl = usize;
+
+pub const DEFAULT_CACHE_SIZE: i64 = 512;
 
 pub trait Storage {
-  fn get(&self, key: String) -> Option<&String>;
+  fn get(&self, key: Key) -> Option<Payload>;
 
-  fn set(&mut self, key: String, value: String, ttl: usize) -> bool;
+  fn set(&mut self, key: Key, value: Payload, ttl: Ttl) -> bool;
 }
 
-// TODO implement ttl
-// manually deref obj on expire to prevent leak (gc will not collect it)
-
-pub struct InMemoryCache {
-  cache: TtlCache<String, String>,
-}
-
-impl InMemoryCache {
-  pub fn new(capacity: Option<usize>) -> Self {
-    InMemoryCache {
-      cache: TtlCache::new(capacity.unwrap_or(512)),
-    }
-  }
-}
-
-impl Storage for InMemoryCache {
-  fn get(&self, key: String) -> Option<&String> {
-    self.cache.get(&key)
-  }
-
-  // #[napi]
-  fn set(&mut self, key: String, value: String, ttl: usize) -> bool {
-    match self
-      .cache
-      .insert(key, value, Duration::from_millis(ttl as u64))
-    {
-      None => false,
-      Some(_) => true,
-    }
-  }
-}
+// TODO: second attempt to work with refs from js
 
 enum StorageType {
   InMemory(InMemoryCache),
+  Shared(InterProcessCache),
 }
 
 // TODO pop method
@@ -53,27 +32,60 @@ pub struct Cache {
 #[napi]
 impl Cache {
   #[napi(factory)]
-  pub fn with_in_memory_cache(capacity: i64) -> napi::Result<Self> {
-    if capacity <= 0 {
+  pub fn with_in_memory_cache(capacity: Option<i64>) -> napi::Result<Self> {
+    let cap = capacity.unwrap_or(DEFAULT_CACHE_SIZE);
+    if cap <= 0 {
       return napi::Result::Err(napi::Error::from_reason(format!(
         "Wrong capacity specified. Value should be > 0. Passed: {}",
-        capacity
+        cap
       )));
     }
     napi::Result::Ok(Self {
-      store: StorageType::InMemory(InMemoryCache::new(Option::Some(capacity as usize))),
+      store: StorageType::InMemory(InMemoryCache::new(Option::Some(cap as usize))),
     })
   }
 
+  #[napi(factory)]
+  pub fn with_shared_cache(
+    capacity: Option<i64>,
+    sync_key: String,
+    node_id: String,
+  ) -> napi::Result<Self> {
+    let cap = capacity.unwrap_or(DEFAULT_CACHE_SIZE);
+    if cap <= 0 {
+      return napi::Result::Err(napi::Error::from_reason(format!(
+        "Wrong capacity specified. Value should be > 0. Passed: {}",
+        cap
+      )));
+    }
+
+    match InterProcessCache::new(
+      Some(cap as usize),
+      sync_key.as_str(),
+      node_id.as_str(),
+      Some(sync_key.as_str()),
+    ) {
+      Ok(cache) => napi::Result::Ok(Self {
+        store: StorageType::Shared(cache),
+      }),
+      Err(e) => napi::Result::Err(napi::Error::new(napi::Status::GenericFailure, e.msg)),
+    }
+
+    // napi::Result::Ok(Self {
+    //   store: StorageType::Shared(InterProcessCache::new(Some(cap as usize),sync_key.as_str(), node_id.as_str()))
+    // })
+  }
+
   #[napi]
-  pub fn get(&self, key: String) -> Option<&String> {
+  pub fn get(&self, key: Key) -> Option<Key> {
     match &self.store {
       StorageType::InMemory(s) => s.get(key),
+      StorageType::Shared(s) => s.get(key),
     }
   }
 
   #[napi]
-  pub fn set(&mut self, key: String, value: String, ttl: i64) -> napi::Result<bool> {
+  pub fn set(&mut self, key: Key, value: Payload, ttl: i64) -> napi::Result<bool> {
     if ttl <= 0 {
       return napi::Result::Err(napi::Error::from_reason(format!(
         "Wrong ttl specified. Value should be > 0. Passed: {}",
@@ -82,7 +94,8 @@ impl Cache {
     }
 
     let result = match &mut self.store {
-      StorageType::InMemory(ref mut s) => s.set(key, value, ttl as usize),
+      StorageType::InMemory(ref mut s) => s.set(key, value, ttl as Ttl),
+      StorageType::Shared(ref mut s) => s.set(key, value, ttl as Ttl),
     };
 
     napi::Result::Ok(result)
